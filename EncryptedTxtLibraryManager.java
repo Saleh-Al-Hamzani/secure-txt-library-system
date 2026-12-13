@@ -18,6 +18,7 @@ import java.awt.Insets;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import javax.crypto.KeyGenerator;
@@ -78,7 +79,7 @@ import javax.swing.table.TableRowSorter;
  *
  * The encryption key is stored separately in the current user's home directory.
  */
-public class Library_storage_System_Swing3 extends JFrame {
+public class EncryptedTxtLibraryManager extends JFrame {
 
     private static final long serialVersionUID = 1L;
 
@@ -122,8 +123,8 @@ public class Library_storage_System_Swing3 extends JFrame {
             }
 
             try {
-                Library_storage_System_Swing3 app =
-                        new Library_storage_System_Swing3();
+                EncryptedTxtLibraryManager app =
+                        new EncryptedTxtLibraryManager();
                 app.setVisible(true);
 
                 if (app.repository.getImportedCount() > 0) {
@@ -151,7 +152,7 @@ public class Library_storage_System_Swing3 extends JFrame {
         });
     }
 
-    public Library_storage_System_Swing3() throws IOException {
+    public EncryptedTxtLibraryManager() throws IOException {
         super("Library Management System");
         this.repository = LibraryRepository.load();
 
@@ -392,7 +393,7 @@ public class Library_storage_System_Swing3 extends JFrame {
         home.add(center, BorderLayout.CENTER);
 
         JLabel storageNote = new JLabel(
-                "Encrypted files: EN.txt  •  ETYP.txt  •  EPG.txt  •  NPR.txt  •  NF.txt"
+                "Encrypted TXT files are stored in your Windows user profile (LocalAppData)."
         );
         storageNote.setForeground(MUTED);
         storageNote.setFont(new Font("SansSerif", Font.PLAIN, 11));
@@ -1124,6 +1125,130 @@ public class Library_storage_System_Swing3 extends JFrame {
         private static final String[] DATA_FILES = {
                 "EN.txt", "ETYP.txt", "EPG.txt", "NPR.txt", "NF.txt"
         };
+
+        /*
+         * User data must never be written beside the installed application.
+         * Keep the original five TXT files, but store them in the current
+         * Windows user's LocalAppData directory.
+         */
+        private static Path dataDirectory() {
+            String localAppData = System.getenv("LOCALAPPDATA");
+            Path base;
+
+            if (localAppData != null && !localAppData.trim().isEmpty()) {
+                base = Paths.get(localAppData);
+            } else {
+                base = Paths.get(System.getProperty("user.home"), "AppData", "Local");
+            }
+
+            return base.resolve("SecureTxtLibrarySystem").toAbsolutePath().normalize();
+        }
+
+        private static Path dataPath(String fileName) {
+            return dataDirectory().resolve(fileName);
+        }
+
+        /*
+         * Find legacy files from earlier versions that used relative paths.
+         * Candidate locations are read-only migration sources; originals are
+         * copied, never deleted. If more than one distinct source is found,
+         * stop rather than guessing which library is authoritative.
+         */
+        private static void migrateLegacyFilesIfNeeded() throws IOException {
+            Path targetDirectory = dataDirectory();
+            Files.createDirectories(targetDirectory);
+
+            boolean targetHasData = false;
+            for (String fileName : DATA_FILES) {
+                if (Files.exists(targetDirectory.resolve(fileName))) {
+                    targetHasData = true;
+                    break;
+                }
+            }
+
+            // Existing data in the new location always takes precedence.
+            // Never merge it with a potentially different legacy library.
+            if (targetHasData) {
+                return;
+            }
+
+            List<Path> candidates = new ArrayList<>();
+            addCandidate(candidates, Paths.get("").toAbsolutePath().normalize());
+            addCandidate(candidates, Paths.get(System.getProperty("user.home")).toAbsolutePath().normalize());
+
+            try {
+                Path appLocation = Paths.get(
+                        EncryptedTxtLibraryManager.class.getProtectionDomain()
+                                .getCodeSource().getLocation().toURI()
+                ).toAbsolutePath().normalize();
+
+                Path appDirectory = Files.isDirectory(appLocation)
+                        ? appLocation : appLocation.getParent();
+
+                addCandidate(candidates, appDirectory);
+                if (appDirectory != null) {
+                    addCandidate(candidates, appDirectory.getParent());
+                }
+            } catch (URISyntaxException | RuntimeException ignored) {
+                // Running from an unusual launcher; other candidates remain usable.
+            }
+
+            List<Path> sourcesWithData = new ArrayList<>();
+            for (Path candidate : candidates) {
+                if (candidate == null || candidate.equals(targetDirectory)) {
+                    continue;
+                }
+
+                for (String fileName : DATA_FILES) {
+                    if (Files.isRegularFile(candidate.resolve(fileName))) {
+                        sourcesWithData.add(candidate);
+                        break;
+                    }
+                }
+            }
+
+            if (sourcesWithData.isEmpty()) {
+                return;
+            }
+
+            if (sourcesWithData.size() > 1) {
+                throw new IOException(
+                        "More than one legacy library location was found. "
+                        + "No files were changed. Please keep only the intended "
+                        + "library files in one location, then restart. Locations: "
+                        + sourcesWithData
+                );
+            }
+
+            Path sourceDirectory = sourcesWithData.get(0);
+
+            // Copy each existing legacy file without replacing anything.
+            // If copying fails, the original files remain untouched.
+            for (String fileName : DATA_FILES) {
+                Path source = sourceDirectory.resolve(fileName);
+                Path target = targetDirectory.resolve(fileName);
+
+                if (Files.isRegularFile(source)) {
+                    try {
+                        Files.copy(source, target);
+                    } catch (java.nio.file.FileAlreadyExistsException ignored) {
+                        // Never overwrite a file that appeared during migration.
+                    } catch (IOException ex) {
+                        throw new IOException(
+                                "Could not migrate legacy library file " + fileName
+                                + " from " + sourceDirectory
+                                + ". The original file was not deleted.", ex
+                        );
+                    }
+                }
+            }
+        }
+
+        private static void addCandidate(List<Path> candidates, Path candidate) {
+            if (candidate != null && !candidates.contains(candidate)) {
+                candidates.add(candidate);
+            }
+        }
         private static final String TEXT_ENCRYPTED_PREFIX = "LMS-TXT-AES-GCM-v1:";
         private static final String ENCRYPTED_PREFIX = "LMS-AES-GCM-v1:";
         private static final int GCM_NONCE_LENGTH = 12;
@@ -1143,10 +1268,12 @@ public class Library_storage_System_Swing3 extends JFrame {
          * Plaintext legacy files are transparently read once, then encrypted in place.
          */
         static LibraryRepository load() throws IOException {
+            migrateLegacyFilesIfNeeded();
+
             boolean anyFileExists = false;
             boolean needsEncryption = false;
             for (String fileName : DATA_FILES) {
-                Path path = Paths.get(fileName);
+                Path path = dataPath(fileName);
                 if (Files.exists(path)) {
                     anyFileExists = true;
                     String stored = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
@@ -1237,6 +1364,8 @@ public class Library_storage_System_Swing3 extends JFrame {
          * restore the original bytes in memory so the old records are not discarded.
          */
         private static void writeAllFilesSafely(String[] contents) throws IOException {
+            Files.createDirectories(dataDirectory());
+
             Path[] targets = new Path[DATA_FILES.length];
             Path[] temporary = new Path[DATA_FILES.length];
             byte[][] originals = new byte[DATA_FILES.length][];
@@ -1245,7 +1374,7 @@ public class Library_storage_System_Swing3 extends JFrame {
 
             try {
                 for (int i = 0; i < DATA_FILES.length; i++) {
-                    targets[i] = Paths.get(DATA_FILES[i]);
+                    targets[i] = dataPath(DATA_FILES[i]);
                     temporary[i] = targets[i].resolveSibling(DATA_FILES[i] + ".tmp");
                     originallyExisted[i] = Files.exists(targets[i]);
                     if (originallyExisted[i]) {
@@ -1303,7 +1432,7 @@ public class Library_storage_System_Swing3 extends JFrame {
         }
 
         private static List<String> readLinesIfPresent(String fileName) throws IOException {
-            Path path = Paths.get(fileName);
+            Path path = dataPath(fileName);
             if (!Files.exists(path)) {
                 return Collections.emptyList();
             }
